@@ -1,0 +1,30 @@
+name: Publish Vyron 1.0.5
+on:
+  push:
+    branches: [codex/vyron-release-1.0.5]
+    paths: ['release-assets/v1.0.5/**']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release files
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.5")
+          expected = {"manifest.json":"b7861c7aa687bdf77486ff8f79d81dec2789f87d7807241cde0bd7f68e29b61c","vyron-client.jar":"68558b9141e0d22294f88381f1ab8982cbae23da37acfc7f999584d581bbe06b","Vyron-Setup.exe":"ecb6540cdfc7fe3cef8f698f01a1d5be5f0ecec2edb5426dde31a9f9f328a381","VyronLauncher.exe":"7a4930ec527ca8360619d7d629906b01149b517d09220def246ec7b74a1290bd"}
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.5"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v1.0.5 --target "$GITHUB_SHA" --title "Vyron Client 1.0.5" --notes "Fundo cinza escuro uniforme nos menus, controles nativos e fundo transparente nas opções dentro do jogo." release-assets/v1.0.5/Vyron-Setup.exe release-assets/v1.0.5/VyronLauncher.exe release-assets/v1.0.5/vyron-client.jar release-assets/v1.0.5/manifest.json
