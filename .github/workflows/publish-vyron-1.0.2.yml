@@ -1,0 +1,31 @@
+name: Publish Vyron 1.0.2
+on:
+  push:
+    branches:
+      - codex/vyron-release-1.0.2
+    paths:
+      - 'release-files/**'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify update hashes
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          folder = pathlib.Path("release-files")
+          manifest = json.loads((folder / "manifest.json").read_text())
+          payload = json.loads(base64.b64decode(manifest["payload"]))
+          for filename, field in [("vyron-client.jar", "clientSha256"), ("VyronLauncher.exe", "launcherSha256")]:
+              assert hashlib.sha256((folder / filename).read_bytes()).hexdigest() == payload[field], filename
+          assert (folder / "Vyron-Setup.exe").is_file()
+          PY
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create v1.0.2 release-files/manifest.json release-files/vyron-client.jar release-files/Vyron-Setup.exe release-files/VyronLauncher.exe --target "$GITHUB_SHA" --title "Vyron Client 1.0.2" --notes "Launcher atualizado com tema natalino, melhorias de interface e ajustes de aparência. O login Microsoft ainda depende da configuração do aplicativo no Microsoft Entra." --latest
