@@ -1,0 +1,29 @@
+name: Publish Vyron 1.0.4
+on:
+  push:
+    branches: [codex/vyron-release-1.0.4]
+    paths: ['release-assets/v1.0.4/**']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release hashes
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.4")
+          manifest = json.loads((p / "manifest.json").read_text())
+          release = json.loads(base64.b64decode(manifest["payload"]))
+          assert release["version"] == "1.0.4"
+          for name, key in [("vyron-client.jar", "clientSha256"), ("VyronLauncher.exe", "launcherSha256")]:
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == release[key]
+          assert hashlib.sha256((p / "Vyron-Setup.exe").read_bytes()).hexdigest() == "71965af91abb5e66c0780a29edf d90fd9e093fbba64e89f47c7e376cdfd46c9f".replace(" ", "")
+          PY
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v1.0.4 --target "$GITHUB_SHA" --title "Vyron Client 1.0.4" --notes "Fundo cinza escuro uniforme nos menus, controles nativos do Minecraft e janela obrigatória de atualização." release-assets/v1.0.4/Vyron-Setup.exe release-assets/v1.0.4/VyronLauncher.exe release-assets/v1.0.4/vyron-client.jar release-assets/v1.0.4/manifest.json
