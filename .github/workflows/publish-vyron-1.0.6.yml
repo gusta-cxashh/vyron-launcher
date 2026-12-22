@@ -1,0 +1,30 @@
+name: Publish Vyron 1.0.6
+on:
+  push:
+    branches: [codex/vyron-release-1.0.6]
+    paths: ['release-assets/v1.0.6/**']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release files
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.6")
+          expected = {"manifest.json":"afcc0ce56c3a068a891d1ef2206ea49e9327d9493f4d17ae49f5af867c591ddb","vyron-client.jar":"f4597b8aefecfbf7f1d8c9dd53b5230941db4b319614ff8202eaca562b4a106f","Vyron-Setup.exe":"c272ac043a736f35a459379e211358a6053363b10b2dd1839f99c0aa0f3357d3","VyronLauncher.exe":"426223d84e969368d12523763aaa338b9147a618f0a025fb523774e542cd84ca"}
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.6"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v1.0.6 --target "$GITHUB_SHA" --title "Vyron Client 1.0.6" --notes "Correção do crash de fontes, relatório de falhas, progresso de atualização e melhorias nos menus." release-assets/v1.0.6/Vyron-Setup.exe release-assets/v1.0.6/VyronLauncher.exe release-assets/v1.0.6/vyron-client.jar release-assets/v1.0.6/manifest.json
