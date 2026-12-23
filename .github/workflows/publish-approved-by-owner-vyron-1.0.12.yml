@@ -1,0 +1,35 @@
+name: Publish Vyron 1.0.12
+on:
+  push:
+    branches: [codex/vyron-release-1.0.12]
+    paths: ['.github/workflows/publish-approved-by-owner-vyron-1.0.12.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish the requested draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/494081024" > /tmp/draft.json
+          gh api "repos/$GH_REPO/releases/latest" > /tmp/latest.json
+          python3 - <<'PY'
+          import json
+          draft=json.load(open("/tmp/draft.json"))
+          latest=json.load(open("/tmp/latest.json"))
+          assert draft["draft"] and draft["tag_name"] == "v1.0.12"
+          assert draft["target_commitish"] == "2f822e0a7478497ef323c8a27e5adb615b5853d6"
+          assert latest["tag_name"] == "v1.0.11", "Latest release changed; review before publishing."
+          expected=json.loads('{"manifest.json":"sha256:5f8014c5bd051c461c435e4e26cfa1bc5685724399e105863563f0f677c3f547","vyron-client.jar":"sha256:1d611ca7feb63747232ca2cfe0f82603f850da4149aa4db4bd0ab956d92d278c","Vyron-Setup.exe":"sha256:e1a9ff6fde173feaa022397ece2c4d1da1e0739a5da3ebd543b3ccab5960e008","VyronLauncher.exe":"sha256:2d2a9026d821f5ad458c3527dc36ef9c1a38f70911e25e895fa3763fe4067c50"}')
+          actual={a["name"]:a["digest"] for a in draft["assets"]}
+          assert actual == expected, "Release asset hashes differ."
+          PY
+          gh api --method PATCH "repos/$GH_REPO/releases/494081024" \
+            -F draft=false -f make_latest=true -f tag_name=v1.0.12 \
+            -f target_commitish=2f822e0a7478497ef323c8a27e5adb615b5853d6 \
+            -f name="Vyron Client 1.0.12" \
+            -f body="Exige conta com licença do Minecraft Java. Remove o ID manual e o modo offline. O login pode retornar 403 enquanto a Mojang avalia o ID do aplicativo." --silent
