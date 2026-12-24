@@ -122,3 +122,28 @@ test("challenges and active cape sessions survive durable object eviction", asyn
   hub = restart();
   assert.equal((await post("/v1/peers", { ids: [] }, token)).status, 401);
 });
+
+test("different login addresses connect only when both clients report each other in Tab", async () => {
+  const { post, challenge, advance } = setup();
+  async function guest(id, room, name, cape) {
+    const nonce = await challenge(id, room);
+    const r = await post("/v1/announce", { challenge: nonce, id, name, guest: true,
+      cosmetics: cape ? ["vyron_winter_cape"] : [] });
+    assert.equal(r.status, 200);
+    return (await r.json()).token;
+  }
+  const a = await guest(alice, room, "Alice", false);
+  const b = await guest(bob, otherRoom, "Bob", true);
+  const e = await guest(eve, "c".repeat(64), "Eve", true);
+  const first = await (await post("/v1/peers", { ids: [bob, eve], names: ["Bob", "Eve"] }, a)).json();
+  assert.deepEqual(first.ids, []);
+  const second = await (await post("/v1/peers", { ids: [], names: ["Alice"] }, b)).json();
+  assert.deepEqual(second.ids, [alice]);
+  advance(6000);
+  const third = await (await post("/v1/peers", { ids: [bob, eve], names: ["Bob", "Eve"] }, a)).json();
+  assert.deepEqual(third.ids, [bob]);
+  assert.deepEqual(third.cosmeticsByName, { bob: ["vyron_winter_cape"] });
+  assert.equal((await post("/v1/leave", {}, b)).status, 200);
+  advance(6000);
+  assert.deepEqual((await (await post("/v1/peers", { ids: [bob], names: ["Bob"] }, a)).json()).ids, []);
+});

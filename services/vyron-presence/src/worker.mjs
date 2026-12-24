@@ -224,6 +224,9 @@ export class PresenceHub {
     if (session.lastPoll && now - session.lastPoll < 5_000) return json({ error: "rate_limited" }, 429);
     session.lastPoll = now;
     session.expires = now + SESSION_TTL;
+    // Share only the roster this client actually reports seeing in its Tab list.
+    session.visibleIds = [...new Set(body.ids)];
+    session.visibleNames = [...new Set((body.names || []).map(name => name.toLowerCase()))];
     const candidateTokens = new Set();
     for (const id of body.ids) {
       const token = this.byId.get(id);
@@ -239,7 +242,11 @@ export class PresenceHub {
     const cosmeticsByName = {};
     for (const token of candidateTokens) {
       const other = this.sessions.get(token);
-      if (other && other.expires > now && other.room === session.room) {
+      // Distinct login addresses can lead to the same server. Cross-room results
+      // require both clients to report each other in their current Tab rosters.
+      const reciprocal = other && ((other.visibleIds || []).includes(session.id)
+        || (session.name && (other.visibleNames || []).includes(session.name)));
+      if (other && other.expires > now && (other.room === session.room || reciprocal)) {
         peers.add(other.id);
         if (other.name) peerNames.add(other.name);
         if (other.cosmetics.length) {
