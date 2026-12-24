@@ -1,0 +1,39 @@
+name: Publish Vyron 1.0.22
+on:
+  push:
+    branches: [codex/vyron-release-1.0.17]
+    paths:
+      - 'release-assets/v1.0.22/**'
+      - '.github/workflows/publish-vyron-1.0.22.yml'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/latest" > /tmp/latest.json
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.22")
+          expected = {
+              "manifest.json": "5cf33d26cdd6474d0bcf5021462bd2146310273bac00d3e0c1e787d23ebcab2d",
+              "vyron-client.jar": "814222ed9ca8b73f9b4391b5bdcb51b7d388c52532a4d28b5af66a0aafa4a626",
+              "Vyron-Setup.exe": "611d9cde169416d368c54e3ad29feac6edb9804db08e4793d757f5222ed467f6",
+              "VyronLauncher.exe": "aa30a5ad91d3bc9a41838f7ffeb9c0d2e111baf971b077a8d4e524fb3c694137"
+          }
+          assert json.load(open("/tmp/latest.json"))["tag_name"] == "v1.0.21"
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.22"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.22 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.22" --notes "Atualiza a presenca em segundo plano e adiciona cosmeticos equipaveis." release-assets/v1.0.22/Vyron-Setup.exe release-assets/v1.0.22/VyronLauncher.exe release-assets/v1.0.22/vyron-client.jar release-assets/v1.0.22/manifest.json
