@@ -23,7 +23,7 @@ jobs:
           import base64, hashlib, json, pathlib
           p = pathlib.Path("release-assets/v1.0.17")
           expected = {
-              "manifest.json": "c98755c48dc95a7d2aab645a7680705ca8885f011b44e680b67133bc3d816dfb",
+              "manifest.json": "c24e283d86ba1f9ecc3644a2848a90bddeefc11e7c809677cf5e068f9b970b95",
               "vyron-client.jar": "f881ad90ef5053e89031a254da277683ce5c3586858ce1ce7b191e718102869a",
               "Vyron-Setup.exe": "f953682515213f07d38fbac136de0f501e991fee0915b1d90668adcbf242df5f",
               "VyronLauncher.exe": "e72dcfadfef835202dc5de1b2682ce63da1e186fb4e9d45ad100b9bfbcd2f3aa"
