@@ -1,0 +1,49 @@
+name: Deploy Vyron Presence
+on:
+  push:
+    branches: [codex/vyron-release-1.0.17]
+    paths:
+      - 'services/vyron-presence/**'
+      - '.github/workflows/deploy-vyron-presence.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/vyron-presence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test test/worker.test.mjs
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Cloudflare deployment secrets
+        id: credentials
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.CF_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          if [[ -n "$TOKEN" && -n "$ACCOUNT" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Deploy presence Worker
+        if: steps.credentials.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CF_API_TOKEN }}
+          accountId: ${{ secrets.CF_ACCOUNT_ID }}
+          workingDirectory: services/vyron-presence
+          command: deploy
+      - name: Report pending Cloudflare credentials
+        if: steps.credentials.outputs.ready != 'true'
+        run: echo "Worker source passed tests; deployment skipped because CF_API_TOKEN and/or CF_ACCOUNT_ID repository secrets are not configured."
