@@ -1,0 +1,39 @@
+name: Publish Vyron 1.0.21
+on:
+  push:
+    branches: [codex/vyron-release-1.0.17]
+    paths:
+      - 'release-assets/v1.0.21/**'
+      - '.github/workflows/publish-vyron-1.0.21.yml'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/latest" > /tmp/latest.json
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.21")
+          expected = {
+              "manifest.json": "d2e2ca11e86d7cc7920fc0d3e9a1a99b1aa1656c2d0b214e88d9edd5e0a54a05",
+              "vyron-client.jar": "dcc936f4523699ec7996682f3765c5e436e395d80b5bb0cf4142d18c50a63074",
+              "Vyron-Setup.exe": "25fbf4d7c06d35a27d50bbb3f1d83c024e35c579cf7805a39b33dcfa7bfd0d1c",
+              "VyronLauncher.exe": "02bc7f45eaff89bd198c49e447653e1d569d4e3dad30c43e801414e0f9601f87"
+          }
+          assert json.load(open("/tmp/latest.json"))["tag_name"] == "v1.0.20"
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.21"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.21 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.21" --notes "Corrige a renderizacao de capas independentes e a identificacao de jogadores proximos no Tab e nas nametags." release-assets/v1.0.21/Vyron-Setup.exe release-assets/v1.0.21/VyronLauncher.exe release-assets/v1.0.21/vyron-client.jar release-assets/v1.0.21/manifest.json
