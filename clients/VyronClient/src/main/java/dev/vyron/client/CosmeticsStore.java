@@ -14,24 +14,25 @@ import net.minecraft.client.Minecraft;
 
 /** Shared launcher/game cosmetic selection. */
 final class CosmeticsStore {
-    static final String WINTER_CAPE="vyron_winter_cape", WINTER_WINGS="vyron_winter_wings",
-        WINTER_SHIELD="vyron_winter_shield", WINTER_HAT="vyron_winter_hat";
-    static final String[] ITEMS={WINTER_CAPE,WINTER_WINGS,WINTER_SHIELD,WINTER_HAT};
-    private static final String[] KEYS={"cape","wings","shield","hat"};
+    static final String WINTER_CAPE="vyron_winter_cape";
+    static final String[] ITEMS={WINTER_CAPE};
+    private static final String[] KEYS={"cape"};
     private static long modified=Long.MIN_VALUE, length=-1;
+    private static String cachedPath;
     private static Set<String> cached=Collections.emptySet();
 
     static synchronized Set<String> equipped() {
         File file=file();
         if (file==null) return Collections.emptySet();
         long m=file.isFile()?file.lastModified():-1, n=file.isFile()?file.length():-1;
-        if (m!=modified || n!=length) {
+        String path=file.getAbsolutePath();
+        if (!path.equals(cachedPath) || m!=modified || n!=length) {
             Properties p=new Properties();
             if (file.isFile()) try (FileInputStream in=new FileInputStream(file)) { p.load(in); }
             catch (IOException ignored) { }
             Set<String> items=new LinkedHashSet<String>();
             for (int i=0;i<ITEMS.length;i++) if (ITEMS[i].equals(p.getProperty(KEYS[i]))) items.add(ITEMS[i]);
-            cached=Collections.unmodifiableSet(items); modified=m; length=n;
+            cached=Collections.unmodifiableSet(items); cachedPath=path; modified=m; length=n;
         }
         return cached;
     }
@@ -63,7 +64,25 @@ final class CosmeticsStore {
     }
     private static File file() {
         Minecraft mc=Minecraft.getMinecraft();
-        return mc==null || mc.mcDataDir==null?null:new File(mc.mcDataDir,"config/vyron-cosmetics.properties");
+        if (mc==null || mc.mcDataDir==null || mc.getSession()==null || mc.getSession().getProfile()==null
+                || mc.getSession().getProfile().getId()==null) return null;
+        File config=new File(mc.mcDataDir,"config");
+        String profile=mc.getSession().getProfile().getId().toString().replace("-","").toLowerCase(java.util.Locale.ROOT);
+        File directory=new File(config,"vyron-cosmetics");
+        File file=new File(directory,profile+".properties");
+        migrateLegacy(config,directory,file);
+        return file;
+    }
+    private static void migrateLegacy(File config,File directory,File profileFile) {
+        File legacy=new File(config,"vyron-cosmetics.properties");
+        if (profileFile.isFile() || !legacy.isFile()) return;
+        File marker=new File(config,"vyron-cosmetics-migration-v1");
+        try {
+            if (!marker.createNewFile()) return;
+            if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Cannot create cosmetics directory");
+            Files.copy(legacy.toPath(),profileFile.toPath(),StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ignored) { }
     }
     private CosmeticsStore() { }
 }
+

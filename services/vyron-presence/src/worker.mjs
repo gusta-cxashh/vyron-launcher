@@ -6,8 +6,9 @@ const ROOM = /^[a-f0-9]{64}$/;
 const ID = /^[a-f0-9]{32}$/;
 const SECRET = /^[a-f0-9]{64}$/;
 const PLAYER_NAME = /^[A-Za-z0-9_]{3,16}$/;
-const ROUTES = new Set(["/v1/challenge", "/v1/announce", "/v1/peers", "/v1/leave", "/v1/watch"]);
+const ROUTES = new Set(["/v1/challenge", "/v1/announce", "/v1/cosmetics", "/v1/peers", "/v1/leave", "/v1/watch"]);
 const WATCH_MS = 20_000;
+const COSMETIC_IDS = new Set(["vyron_winter_cape"]);
 function stamp(value) {
   const text = JSON.stringify(value);
   let a = 2166136261, b = 5381;
@@ -43,7 +44,7 @@ function proofPayload(challenge, id, room) {
 }
 function cosmetics(value) {
   if (!Array.isArray(value) || value.length > 16) return [];
-  return [...new Set(value.filter(item => typeof item === "string" && /^[a-z0-9_-]{1,48}$/.test(item)))];
+  return [...new Set(value.filter(item => typeof item === "string" && COSMETIC_IDS.has(item)))];
 }
 function playerName(value) {
   return typeof value === "string" && PLAYER_NAME.test(value) ? value.toLowerCase() : "";
@@ -98,6 +99,7 @@ export class PresenceHub {
         const id = key.slice(key.indexOf(":", 9) + 1);
         if (key.startsWith("presence:challenge:")) this.challenges.set(id, value);
         if (key.startsWith("presence:session:")) {
+          value.cosmetics = cosmetics(value.cosmetics);
           this.sessions.set(id, value); this.byId.set(value.id, id);
           if (value.name) {
             let tokens = this.byName.get(value.name);
@@ -305,6 +307,15 @@ export class PresenceHub {
       this.removeSession(token);
       return json({ ok: true });
     }
+    if (path === "/v1/cosmetics") {
+      if (!Array.isArray(body.cosmetics) || body.cosmetics.length > 16
+          || body.cosmetics.some(item => typeof item !== "string" || !/^[a-z0-9_-]{1,48}$/.test(item)))
+        return json({ error: "invalid" }, 400);
+      session.cosmetics = cosmetics(body.cosmetics);
+      session.expires = this.now() + SESSION_TTL;
+      this.notify(session);
+      return json({ ok: true });
+    }
     if (!Array.isArray(body.ids) || body.ids.length > 256 ||
         body.ids.some(id => typeof id !== "string" || !ID.test(id)) ||
         (body.names != null && (!Array.isArray(body.names) || body.names.length > 256 ||
@@ -348,3 +359,4 @@ export default {
     return hub.fetch(request);
   }
 };
+

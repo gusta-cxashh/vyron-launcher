@@ -77,6 +77,42 @@ test("online and offline Vyron clients exchange the free cape state", async () =
   assert.deepEqual(reply.cosmeticsByName, { offlinefriend: ["vyron_winter_cape"] });
 });
 
+test("cosmetic changes are scoped to the authenticated player's session", async () => {
+  const { post, challenge, advance } = setup();
+  async function guest(id, name) {
+    const nonce = await challenge(id, room);
+    const response = await post("/v1/announce", {
+      challenge: nonce, id, guest: true, name, cosmetics: ["vyron_winter_cape"]
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).token;
+  }
+  const a = await guest(alice, "Alice");
+  const b = await guest(bob, "Bob");
+  const roster = { ids: [alice, bob], names: ["Alice", "Bob"] };
+
+  assert.deepEqual((await (await post("/v1/peers", roster, a)).json()).cosmeticsByName,
+    { alice: ["vyron_winter_cape"], bob: ["vyron_winter_cape"] });
+  assert.deepEqual((await (await post("/v1/peers", roster, b)).json()).cosmeticsByName,
+    { alice: ["vyron_winter_cape"], bob: ["vyron_winter_cape"] });
+  assert.equal((await post("/v1/cosmetics", { cosmetics: [] }, a)).status, 200);
+
+  advance(5001);
+  const afterAlice = await (await post("/v1/peers", roster, b)).json();
+  assert.deepEqual(afterAlice.ids, [alice, bob]);
+  assert.deepEqual(afterAlice.cosmeticsByName, { bob: ["vyron_winter_cape"] });
+  advance(5001);
+  const afterBob = await (await post("/v1/peers", roster, a)).json();
+  assert.deepEqual(afterBob.ids, [alice, bob]);
+  assert.deepEqual(afterBob.cosmeticsByName, { bob: ["vyron_winter_cape"] });
+
+  assert.equal((await post("/v1/cosmetics", { cosmetics: [] })).status, 401);
+  assert.equal((await post("/v1/cosmetics", { cosmetics: ["made_up_item"] }, b)).status, 200);
+  advance(5001);
+  const filtered = await (await post("/v1/peers", roster, a)).json();
+  assert.deepEqual(filtered.cosmeticsByName, {});
+});
+
 test("rejects forged identities, expired certificates, incorrect proofs and malformed requests", async () => {
   const { post, challenge, now } = setup();
   assert.equal((await post("/v1/challenge", { id: "!", room })).status, 400);
@@ -165,11 +201,21 @@ test("watch wakes immediately when a visible player equips a cape or leaves", as
   assert.equal((await post("/v1/watch", { ids: [alice], names: ["Alice"] }, b)).status, 200);
   const changed = await Promise.race([waiting, new Promise((_, reject) => setTimeout(() => reject(Error("watch did not wake")), 1500))]);
   const reply = await changed.json();
+  assert.deepEqual(reply.ids, [bob]);
   assert.deepEqual(reply.cosmeticsByName, { bob: ["vyron_winter_cape"] });
-  const leaving = post("/v1/watch", { ...roster, known: reply.stamp }, a);
+  const toggling = post("/v1/watch", { ...roster, known: reply.stamp }, a);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal((await post("/v1/cosmetics", { cosmetics: [] }, b)).status, 200);
+  const changedCosmetic = await Promise.race([toggling, new Promise((_, reject) => setTimeout(() => reject(Error("cosmetic watch did not wake")), 1500))]);
+  const afterToggle = await changedCosmetic.json();
+  assert.deepEqual(afterToggle.ids, [bob]);
+  assert.deepEqual(afterToggle.names, ["bob"]);
+  assert.deepEqual(afterToggle.cosmeticsByName, {});
+  const leaving = post("/v1/watch", { ...roster, known: afterToggle.stamp }, a);
   await new Promise(resolve => setTimeout(resolve, 25));
   assert.equal((await post("/v1/leave", {}, b)).status, 200);
   const removed = await Promise.race([leaving, new Promise((_, reject) => setTimeout(() => reject(Error("leave did not wake")), 1500))]);
   assert.deepEqual((await removed.json()).ids, []);
   await post("/v1/leave", {}, a);
 });
+

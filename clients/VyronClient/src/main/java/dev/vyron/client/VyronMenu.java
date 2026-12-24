@@ -237,7 +237,7 @@ public final class VyronMenu extends GuiScreen {
             button(Appearance.text(COSMETIC_TABS[i]),cx+i*(tabW+gap),cy+17,tabW,21,i==cosmeticTab,mx,my);
         int x=cx+4,y=cy+46,w=cw-8,h=Math.max(105,ch-53);
         Ui.gradient(x,y,w,h,7,Ui.CARD,Ui.SIDE); Ui.border(x,y,w,h,7,Ui.BORDER);
-        String[] titles={"Capa Gorro de Natal","Asas","Escudo","Chapeu"};
+        String[] titles={"Capa com gorro de Papai Noel","Asas","Escudo","Chapeu"};
         title(Appearance.text(titles[cosmeticTab]),x+12,y+10);
         Ui.round(x+w-54,y+10,42,17,5,0xD3367657);
         PixelFont.drawFit(Appearance.text("Gratis"),x+w-54,y+11,42,15,0xFFFFFFFF,9,true);
@@ -254,26 +254,17 @@ public final class VyronMenu extends GuiScreen {
                 net.minecraft.client.renderer.GlStateManager.popMatrix();
             }
         } catch (RuntimeException ignored) { }
-            label(Appearance.text("Capa vermelha com gorro de Papai Noel pixelado."),x+66,y+42,Ui.MUTED);
+            label(Appearance.text("Capa vermelha com gorro de Papai Noel."),x+66,y+42,Ui.MUTED);
         } else {
-            cosmeticIcon(cosmeticTab,previewX,previewY);
-            label(Appearance.text(titles[cosmeticTab]),x+66,y+42,Ui.MUTED);
+            label(Appearance.text("Em breve"),x+66,y+43,Ui.MUTED);
+            label(Appearance.text("Novos cosméticos serão adicionados aqui."),x+66,y+62,Ui.MUTED);
+            return;
         }
         boolean equipped=CosmeticsStore.isEquipped(CosmeticsStore.ITEMS[cosmeticTab]);
         actionButton("cosmetic-winter-"+cosmeticTab,Appearance.text(equipped?"Desequipar":"Equipar"),
             x+66,y+67,Math.min(132,w-78),25,1,equipped,mx,my);
         label(equipped?Appearance.text("Equipado"):Appearance.text("Selecione para usar"),
             x+66,y+98, equipped?0xFF7CE1A7:Ui.MUTED);
-    }
-    private void cosmeticIcon(int tab,int x,int y) {
-        String[][] icons={ {}, {"R.......R","RR.....RR","RWR...RWR",".RWR.RWR.","..RWRWR..","...RRR...","....R...."},
-            {".GGGGG.","GRRRRRG","GRWRRRG","GRWWW RG","GRRWRRG",".GRRRG.","..GGG.."},
-            {"....RR..","..RRRRR.","..RRRRRR",".RRRRRRR","WWWWWWWW","WWWWWWWW"} };
-        String[] rows=icons[tab];
-        for(int r=0;r<rows.length;r++) for(int c=0;c<rows[r].length();c++) {
-            char v=rows[r].charAt(c); int color=v=='R'?0xFFE53B4D:v=='W'?0xFFFFF1DC:v=='G'?0xFFF5BC55:0;
-            if(color!=0) Ui.round(x+c*4,y+r*4,4,4,0,color);
-        }
     }
     private void togglePerformance(int i) {
         switch (i) {
@@ -722,3 +713,4 @@ public final class VyronMenu extends GuiScreen {
     @Override public void onGuiClosed() { ClientHooks.save(); }
     @Override public boolean doesGuiPauseGame() { return false; }
 }
+

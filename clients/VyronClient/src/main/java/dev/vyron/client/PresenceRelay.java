@@ -59,6 +59,7 @@ final class PresenceRelay {
     // The following fields are confined to the executor.
     private static long workerGeneration, lastPoll, retryAt;
     private static int failures;
+    private static Set<String> workerItems=Collections.emptySet();
     private static int reportedMatches=-1, reportedCapes=-1;
     private static long reportedGeneration=-1;
     private static String lease, workerRoom;
@@ -184,11 +185,13 @@ final class PresenceRelay {
             }
         }
         Set<String> items=CosmeticsStore.equipped();
-        boolean changed=old==null || old.handler!=handler || !old.room.equals(room)
-            || !old.profile.getId().equals(session.getProfile().getId()) || !old.items.equals(items);
-        long gen=changed?++generation:old.generation;
+        boolean sessionChanged=old==null || old.handler!=handler || !old.room.equals(room)
+            || !old.profile.getId().equals(session.getProfile().getId());
+        boolean itemsChanged=old==null || !old.items.equals(items);
+        boolean changed=sessionChanged || itemsChanged;
+        long gen=sessionChanged?++generation:old.generation;
         current=new Snapshot(gen,handler,room,session,ids,names,items);
-        if (!changed && (!old.ids.equals(ids) || !old.names.equals(names)))
+        if (!sessionChanged && (!old.ids.equals(ids) || !old.names.equals(names)))
             executor.execute(new Runnable() { public void run() { restartWatch(); } });
         if (changed) {
             LOG.info("[Vyron] Presence session started; visible profiles="+ids.size()+", names="+names.size()+", cosmetics="+items.size());
@@ -345,12 +348,33 @@ final class PresenceRelay {
         if (workerGeneration!=gen) {
             ++watchEpoch; watched=null; watchedLease=null; pushActive=false;
             if (lease!=null) try { post("/v1/leave",new JsonObject(),lease); } catch (Exception ignored) {}
-            lease=null; workerRoom=s==null?null:PresenceRooms.resolveHash(s.room);
+            lease=null; workerItems=Collections.emptySet(); workerRoom=s==null?null:PresenceRooms.resolveHash(s.room);
             workerGeneration=gen; lastPoll=0; retryAt=0; failures=0;
             reportedMatches=-1; reportedCapes=-1; reportedGeneration=gen;
         }
+        if (s==null) return;
+        if (lease!=null && !workerItems.equals(s.items)) {
+            if (now<retryAt) return;
+            try {
+                JsonObject update=new JsonObject();
+                JsonArray cosmetics=new JsonArray();
+                for (String item:s.items) cosmetics.add(new JsonPrimitive(item));
+                update.add("cosmetics",cosmetics);
+                post("/v1/cosmetics",update,lease);
+                workerItems=s.items; failures=0; retryAt=0; lastPoll=now;
+            } catch (Exception failure) {
+                if (failure instanceof HttpFailure && ((HttpFailure)failure).status==401) {
+                    lease=null; workerItems=Collections.emptySet(); lastPoll=0; retryAt=0;
+                } else {
+                    failures=Math.min(4,failures+1);
+                    retryAt=now+Math.min(60000,10000L << (failures-1));
+                    if (failures==1) LOG.warn("[Vyron] Cosmetic update failed; retrying automatically.");
+                }
+                return;
+            }
+        }
         if (pushActive && lease!=null) return;
-        if (s==null || now<retryAt || lastPoll!=0 && now-lastPoll<9000) return;
+        if (now<retryAt || lastPoll!=0 && now-lastPoll<9000) return;
         String stage="challenge";
         try {
             if (lease==null) {
@@ -377,6 +401,7 @@ final class PresenceRelay {
                 if (!compact(s.profile.getId()).equals(field(reply,"uuid","[a-f0-9]{32}")))
                     throw new IllegalStateException("Profile mismatch");
                 lease=field(reply,"token","[a-f0-9]{64}");
+                workerItems=s.items;
             }
             JsonObject request=roster(s);
             stage="player lookup";
@@ -385,7 +410,9 @@ final class PresenceRelay {
             lastPoll=System.currentTimeMillis(); failures=0; retryAt=0;
             restartWatch();
         } catch (Exception failure) {
-            if (failure instanceof HttpFailure && ((HttpFailure)failure).status==401) lease=null;
+            if (failure instanceof HttpFailure && ((HttpFailure)failure).status==401) {
+                lease=null; workerItems=Collections.emptySet();
+            }
             failures=Math.min(4,failures+1);
             retryAt=System.currentTimeMillis()+Math.min(60000,10000L << (failures-1));
             if (failures==1) {
@@ -399,3 +426,4 @@ final class PresenceRelay {
     }
     private PresenceRelay() {}
 }
+
