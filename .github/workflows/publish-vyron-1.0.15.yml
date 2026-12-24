@@ -24,7 +24,7 @@ jobs:
               "manifest.json": "1a73ed32e705e6118744c0e26674a4c8db07264717768ce5ec122d9e7725f63c",
               "vyron-client.jar": "e8c64029b4c4e2bf948d8d757829d0aec3cfd01a54c1b7ce5ead41b7b2acae3e",
               "Vyron-Setup.exe": "c033edff015aba181862aac8e4e5ff8dc98bc50cd4a64028460cae45ab7c8236",
-              "VyronLauncher.exe": "5b1f3ece9dac63cc04255bab34a9d19c63f55c9fc7031a93815c257db3cd5048"
+              "VyronLauncher.exe": "5b1f3ece9dac63cc04255bab34a9d19c63f55c5fc7031a93815c257db3cd5048"
           }
           assert json.load(open("/tmp/latest.json"))["tag_name"] == "v1.0.14"
           for name, digest in expected.items():
