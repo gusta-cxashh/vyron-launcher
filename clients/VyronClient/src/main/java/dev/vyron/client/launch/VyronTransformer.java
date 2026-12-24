@@ -82,6 +82,11 @@ public final class VyronTransformer implements IClassTransformer, Opcodes {
                 return new MethodVisitor(ASM5,base) {
                     @Override public void visitCode() {
                         super.visitCode();
+                        if (capeLayer) {
+                            super.visitVarInsn(ALOAD,1);
+                            String playerType="bkp".equals(name)?"Lbet;":"Lnet/minecraft/client/entity/AbstractClientPlayer;";
+                            super.visitMethodInsn(INVOKESTATIC,"dev/vyron/client/ExtraCosmetics","render","("+playerType+")V",false);
+                        }
                         if (glyphWidth || glyphDraw) {
                             Label vanilla=new Label();
                             super.visitVarInsn(ILOAD,1); super.visitLdcInsn(0xE000);

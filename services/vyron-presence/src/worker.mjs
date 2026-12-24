@@ -6,7 +6,17 @@ const ROOM = /^[a-f0-9]{64}$/;
 const ID = /^[a-f0-9]{32}$/;
 const SECRET = /^[a-f0-9]{64}$/;
 const PLAYER_NAME = /^[A-Za-z0-9_]{3,16}$/;
-const ROUTES = new Set(["/v1/challenge", "/v1/announce", "/v1/peers", "/v1/leave"]);
+const ROUTES = new Set(["/v1/challenge", "/v1/announce", "/v1/peers", "/v1/leave", "/v1/watch"]);
+const WATCH_MS = 20_000;
+function stamp(value) {
+  const text = JSON.stringify(value);
+  let a = 2166136261, b = 5381;
+  for (let i = 0; i < text.length; i++) {
+    a = Math.imul(a ^ text.charCodeAt(i), 16777619);
+    b = Math.imul(b, 33) ^ text.charCodeAt(i);
+  }
+  return (a >>> 0).toString(16) + "-" + (b >>> 0).toString(16);
+}
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -75,6 +85,8 @@ export class PresenceHub {
     this.byId = new Map();
     this.byName = new Map();
     this.rates = new Map();
+    this.watches = new Map();
+    this.watchTargets = new Map();
     this.nextPrune = 0;
     // Durable Objects may be evicted between polls. Restore leases and challenges
     // before accepting requests so an active player keeps the same token.
@@ -115,6 +127,7 @@ export class PresenceHub {
   }
   removeSession(token) {
     const session = this.sessions.get(token);
+    this.finishWatch(token, 401);
     if (session && this.byId.get(session.id) === token) this.byId.delete(session.id);
     if (session && session.name) {
       const tokens = this.byName.get(session.name);
@@ -124,6 +137,7 @@ export class PresenceHub {
       }
     }
     this.sessions.delete(token);
+    if (session) this.notify(session);
   }
   async verifyCertificate(body, challenge, now) {
     try {
@@ -148,7 +162,80 @@ export class PresenceHub {
     // Serialize mutations and persistence across asynchronous request handlers.
     const operation = (this.tail || Promise.resolve()).then(() => this.process(request));
     this.tail = operation.catch(() => {});
-    return operation;
+    const result = await operation;
+    if (result && result.pending) {
+      const reply = await result.pending;
+      return json(reply.body, reply.status);
+    }
+    return result;
+  }
+  snapshot(session, ids, names, now) {
+    const candidates = new Set();
+    for (const id of ids) { const token = this.byId.get(id); if (token) candidates.add(token); }
+    for (const name of names) {
+      const tokens = this.byName.get(name.toLowerCase());
+      if (tokens) for (const token of tokens) candidates.add(token);
+    }
+    const peers = new Set(), peerNames = new Set(), cosmetics = {}, cosmeticsByName = {};
+    for (const token of candidates) {
+      const other = this.sessions.get(token);
+      const reciprocal = other && ((other.visibleIds || []).includes(session.id)
+        || (session.name && (other.visibleNames || []).includes(session.name)));
+      if (!other || other.expires <= now || (other.room !== session.room && !reciprocal)) continue;
+      peers.add(other.id);
+      if (other.name) peerNames.add(other.name);
+      if (other.cosmetics.length) {
+        cosmetics[other.id] = other.cosmetics;
+        if (other.name) cosmeticsByName[other.name] = other.cosmetics;
+      }
+    }
+    return { ids: [...peers], names: [...peerNames], cosmetics, cosmeticsByName };
+  }
+  finishWatch(token, status = 409) {
+    const watch = this.watches.get(token);
+    if (!watch) return;
+    this.watches.delete(token);
+    clearTimeout(watch.timer);
+    for (const key of watch.keys) {
+      const set = this.watchTargets.get(key);
+      if (set) { set.delete(token); if (!set.size) this.watchTargets.delete(key); }
+    }
+    const session = this.sessions.get(token);
+    if (status === 200 && session && session.expires > this.now()) {
+      const body = this.snapshot(session, watch.ids, watch.names, this.now());
+      watch.resolve({ status: 200, body: { ...body, stamp: stamp(body) } });
+    } else watch.resolve({ status, body: { error: status === 401 ? "unauthorized" : "retry" } });
+  }
+  notify(changed) {
+    const tokens = new Set();
+    for (const key of ["i:" + changed.id, "n:" + changed.name]) {
+      const set = this.watchTargets.get(key);
+      if (set) for (const token of set) tokens.add(token);
+    }
+    for (const token of tokens) {
+      const watch = this.watches.get(token), session = this.sessions.get(token);
+      if (!watch || !session) continue;
+      const body = this.snapshot(session, watch.ids, watch.names, this.now());
+      if (stamp(body) !== watch.stamp) this.finishWatch(token, 200);
+    }
+  }
+  beginWatch(token, session, ids, names, known) {
+    this.finishWatch(token);
+    const body = this.snapshot(session, ids, names, this.now());
+    const current = stamp(body);
+    if (known !== current) return json({ ...body, stamp: current });
+    const keys = [...new Set([...ids.map(id => "i:" + id), ...names.map(name => "n:" + name)])];
+    let resolve;
+    const pending = new Promise(r => { resolve = r; });
+    const watch = { ids, names, stamp: current, keys, resolve, timer: null };
+    this.watches.set(token, watch);
+    for (const key of keys) {
+      let set = this.watchTargets.get(key);
+      if (!set) this.watchTargets.set(key, set = new Set());
+      set.add(token);
+    }
+    watch.timer = setTimeout(() => this.finishWatch(token, 200), WATCH_MS);
+    return { pending };
   }
   async process(request) {
     await this.ready;
@@ -206,6 +293,7 @@ export class PresenceHub {
         if (!tokens) this.byName.set(name, tokens = new Set());
         tokens.add(token);
       }
+      this.notify(this.sessions.get(token));
       return json({ token, uuid: id });
     }
 
@@ -221,41 +309,27 @@ export class PresenceHub {
         body.ids.some(id => typeof id !== "string" || !ID.test(id)) ||
         (body.names != null && (!Array.isArray(body.names) || body.names.length > 256 ||
           body.names.some(name => !playerName(name))))) return json({ error: "invalid" }, 400);
-    if (session.lastPoll && now - session.lastPoll < 5_000) return json({ error: "rate_limited" }, 429);
-    session.lastPoll = now;
+    if (path === "/v1/watch" && (body.known != null && (typeof body.known !== "string" || !/^[a-f0-9-]{1,24}$/.test(body.known))))
+      return json({ error: "invalid" }, 400);
+    if (path === "/v1/watch") {
+      if (!session.watchWindow || now - session.watchWindow >= 60_000) {
+        session.watchWindow = now; session.watchCount = 0;
+      }
+      if (++session.watchCount > 180) return json({ error: "rate_limited" }, 429);
+    }
+    if (path !== "/v1/watch" && session.lastPoll && now - session.lastPoll < 5_000) return json({ error: "rate_limited" }, 429);
+    if (path !== "/v1/watch") session.lastPoll = now;
     session.expires = now + SESSION_TTL;
     // Share only the roster this client actually reports seeing in its Tab list.
-    session.visibleIds = [...new Set(body.ids)];
-    session.visibleNames = [...new Set((body.names || []).map(name => name.toLowerCase()))];
-    const candidateTokens = new Set();
-    for (const id of body.ids) {
-      const token = this.byId.get(id);
-      if (token) candidateTokens.add(token);
-    }
-    for (const name of body.names || []) {
-      const tokens = this.byName.get(name.toLowerCase());
-      if (tokens) for (const token of tokens) candidateTokens.add(token);
-    }
-    const peers = new Set();
-    const peerNames = new Set();
-    const visibleCosmetics = {};
-    const cosmeticsByName = {};
-    for (const token of candidateTokens) {
-      const other = this.sessions.get(token);
-      // Distinct login addresses can lead to the same server. Cross-room results
-      // require both clients to report each other in their current Tab rosters.
-      const reciprocal = other && ((other.visibleIds || []).includes(session.id)
-        || (session.name && (other.visibleNames || []).includes(session.name)));
-      if (other && other.expires > now && (other.room === session.room || reciprocal)) {
-        peers.add(other.id);
-        if (other.name) peerNames.add(other.name);
-        if (other.cosmetics.length) {
-          visibleCosmetics[other.id] = other.cosmetics;
-          if (other.name) cosmeticsByName[other.name] = other.cosmetics;
-        }
-      }
-    }
-    return json({ ids: [...peers], names: [...peerNames], cosmetics: visibleCosmetics, cosmeticsByName });
+    const ids = [...new Set(body.ids)];
+    const names = [...new Set((body.names || []).map(name => name.toLowerCase()))];
+    const changed = JSON.stringify(session.visibleIds || []) !== JSON.stringify(ids)
+      || JSON.stringify(session.visibleNames || []) !== JSON.stringify(names);
+    session.visibleIds = ids;
+    session.visibleNames = names;
+    if (changed) this.notify(session);
+    if (path === "/v1/watch") return this.beginWatch(token, session, ids, names, body.known);
+    return json(this.snapshot(session, ids, names, now));
   }
 }
 

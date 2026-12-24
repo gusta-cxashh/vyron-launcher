@@ -147,3 +147,29 @@ test("different login addresses connect only when both clients report each other
   advance(6000);
   assert.deepEqual((await (await post("/v1/peers", { ids: [bob], names: ["Bob"] }, a)).json()).ids, []);
 });
+
+test("watch wakes immediately when a visible player equips a cape or leaves", async () => {
+  const { post, challenge } = setup();
+  async function guest(id, room, name, cosmetics) {
+    const nonce = await challenge(id, room);
+    const response = await post("/v1/announce", { challenge: nonce, id, name, guest: true, cosmetics });
+    assert.equal(response.status, 200);
+    return (await response.json()).token;
+  }
+  const a = await guest(alice, room, "Alice", []);
+  const b = await guest(bob, otherRoom, "Bob", ["vyron_winter_cape"]);
+  const roster = { ids: [bob], names: ["Bob"] };
+  const initial = await (await post("/v1/watch", roster, a)).json();
+  const waiting = post("/v1/watch", { ...roster, known: initial.stamp }, a);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal((await post("/v1/watch", { ids: [alice], names: ["Alice"] }, b)).status, 200);
+  const changed = await Promise.race([waiting, new Promise((_, reject) => setTimeout(() => reject(Error("watch did not wake")), 1500))]);
+  const reply = await changed.json();
+  assert.deepEqual(reply.cosmeticsByName, { bob: ["vyron_winter_cape"] });
+  const leaving = post("/v1/watch", { ...roster, known: reply.stamp }, a);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal((await post("/v1/leave", {}, b)).status, 200);
+  const removed = await Promise.race([leaving, new Promise((_, reject) => setTimeout(() => reject(Error("leave did not wake")), 1500))]);
+  assert.deepEqual((await removed.json()).ids, []);
+  await post("/v1/leave", {}, a);
+});

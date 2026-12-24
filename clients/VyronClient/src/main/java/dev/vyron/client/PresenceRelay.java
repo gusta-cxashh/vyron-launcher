@@ -43,9 +43,17 @@ final class PresenceRelay {
             return thread;
         }
     });
+    private static final java.util.concurrent.ExecutorService watchers = Executors.newCachedThreadPool(new ThreadFactory() {
+        public Thread newThread(Runnable task) {
+            Thread thread=new Thread(task,"Vyron presence updates");
+            thread.setDaemon(true);
+            return thread;
+        }
+    });
     private static volatile Snapshot current;
     private static volatile Result result = new Result(0, 0, Collections.<UUID>emptySet(), Collections.<UUID>emptySet(),
-        Collections.<String>emptySet(), Collections.<String>emptySet());
+        Collections.<String>emptySet(), Collections.<String>emptySet(),
+        Collections.<UUID,Set<String>>emptyMap(), Collections.<String,Set<String>>emptyMap());
     private static long generation, nextSample;
     private static boolean started;
     // The following fields are confined to the executor.
@@ -54,6 +62,10 @@ final class PresenceRelay {
     private static int reportedMatches=-1, reportedCapes=-1;
     private static long reportedGeneration=-1;
     private static String lease, workerRoom;
+    private static volatile long watchEpoch;
+    private static volatile boolean pushActive;
+    private static Snapshot watched;
+    private static String watchedLease;
 
     private static final class Snapshot {
         final long generation;
@@ -62,20 +74,22 @@ final class PresenceRelay {
         final GameProfile profile;
         final Set<UUID> ids;
         final Set<String> names;
-        final boolean cape;
-        Snapshot(long generation, NetHandlerPlayClient handler, String room, Session session, Set<UUID> ids, Set<String> names, boolean cape) {
+        final Set<String> items;
+        Snapshot(long generation, NetHandlerPlayClient handler, String room, Session session, Set<UUID> ids, Set<String> names, Set<String> items) {
             this.generation=generation; this.handler=handler; this.room=room;
             this.profile=session.getProfile(); this.token=session.getToken();
-            this.ids=ids; this.names=names; this.cape=cape;
+            this.ids=ids; this.names=names; this.items=items;
         }
     }
     private static final class Result {
         final long generation, expires;
         final Set<UUID> ids, capes;
         final Set<String> names, capeNames;
-        Result(long generation, long expires, Set<UUID> ids, Set<UUID> capes, Set<String> names, Set<String> capeNames) {
+        final java.util.Map<UUID,Set<String>> items;
+        final java.util.Map<String,Set<String>> itemsByName;
+        Result(long generation, long expires, Set<UUID> ids, Set<UUID> capes, Set<String> names, Set<String> capeNames, java.util.Map<UUID,Set<String>> items, java.util.Map<String,Set<String>> itemsByName) {
             this.generation=generation; this.expires=expires; this.ids=ids; this.capes=capes;
-            this.names=names; this.capeNames=capeNames;
+            this.names=names; this.capeNames=capeNames; this.items=items; this.itemsByName=itemsByName;
         }
     }
     private static final class HttpFailure extends Exception {
@@ -113,14 +127,15 @@ final class PresenceRelay {
         String clean=cleanName(name);
         return (id!=null && r.ids.contains(id)) || (clean!=null && r.names.contains(clean));
     }
-    static boolean hasCape(UUID id, String name) {
-        Snapshot s=current;
-        Result r=result;
+    static boolean hasCape(UUID id,String name) { return hasCosmetic(id,name,CosmeticsStore.WINTER_CAPE); }
+    static boolean hasCosmetic(UUID id,String name,String item) {
+        Snapshot s=current; Result r=result;
         if (s==null) return false;
         String clean=cleanName(name);
-        if ((id!=null && s.profile.getId().equals(id)) || (clean!=null && clean.equals(cleanName(s.profile.getName())))) return s.cape;
-        return r.generation==s.generation && System.currentTimeMillis()<r.expires
-            && ((id!=null && r.capes.contains(id)) || (clean!=null && r.capeNames.contains(clean)));
+        if ((id!=null && s.profile.getId().equals(id)) || (clean!=null && clean.equals(cleanName(s.profile.getName())))) return s.items.contains(item);
+        if (r.generation!=s.generation || System.currentTimeMillis()>=r.expires) return false;
+        Set<String> a=id==null?null:r.items.get(id), b=clean==null?null:r.itemsByName.get(clean);
+        return a!=null && a.contains(item) || b!=null && b.contains(item);
     }
     private static String room(Minecraft mc, NetHandlerPlayClient handler) {
         ServerData server=mc.getCurrentServerData();
@@ -137,7 +152,7 @@ final class PresenceRelay {
         }
         long now=System.currentTimeMillis();
         if (old!=null && old.handler==handler && now<nextSample) return;
-        nextSample=now+1000;
+        nextSample=now+100;
         Session session=mc.getSession();
         String room=room(mc,handler);
         if (session==null || session.getProfile()==null || session.getProfile().getId()==null || room==null) {
@@ -168,13 +183,15 @@ final class PresenceRelay {
                 if (playerName!=null) names.add(playerName);
             }
         }
-        boolean cape=CosmeticsStore.capeEquipped();
+        Set<String> items=CosmeticsStore.equipped();
         boolean changed=old==null || old.handler!=handler || !old.room.equals(room)
-            || !old.profile.getId().equals(session.getProfile().getId()) || old.cape!=cape;
+            || !old.profile.getId().equals(session.getProfile().getId()) || !old.items.equals(items);
         long gen=changed?++generation:old.generation;
-        current=new Snapshot(gen,handler,room,session,ids,names,cape);
+        current=new Snapshot(gen,handler,room,session,ids,names,items);
+        if (!changed && (!old.ids.equals(ids) || !old.names.equals(names)))
+            executor.execute(new Runnable() { public void run() { restartWatch(); } });
         if (changed) {
-            LOG.info("[Vyron] Presence session started; visible profiles="+ids.size()+", names="+names.size()+", cape="+cape);
+            LOG.info("[Vyron] Presence session started; visible profiles="+ids.size()+", names="+names.size()+", cosmetics="+items.size());
             if (!started) {
                 started=true;
                 executor.scheduleWithFixedDelay(new Runnable() { public void run() { sync(); } },10,10,TimeUnit.SECONDS);
@@ -189,8 +206,11 @@ final class PresenceRelay {
             +"-"+value.substring(16,20)+"-"+value.substring(20));
     }
     private static JsonObject post(String path, JsonObject body, String bearer) throws Exception {
+        return post(path,body,bearer,6000);
+    }
+    private static JsonObject post(String path, JsonObject body, String bearer, int timeout) throws Exception {
         HttpURLConnection c=(HttpURLConnection)new URL(endpoint+path).openConnection();
-        c.setInstanceFollowRedirects(false); c.setConnectTimeout(6000); c.setReadTimeout(6000);
+        c.setInstanceFollowRedirects(false); c.setConnectTimeout(6000); c.setReadTimeout(timeout);
         c.setRequestProperty("User-Agent","VyronClient/1.0.19");
         c.setRequestProperty("Accept","application/json");
         c.setRequestMethod("POST"); c.setDoOutput(true);
@@ -219,15 +239,117 @@ final class PresenceRelay {
         if (!value.matches(pattern)) throw new IllegalStateException("Invalid response");
         return value;
     }
+    private static JsonObject roster(Snapshot s) {
+        JsonArray ids=new JsonArray();
+        for (UUID id:s.ids) ids.add(new JsonPrimitive(compact(id)));
+        JsonArray names=new JsonArray();
+        for (String name:s.names) names.add(new JsonPrimitive(name));
+        JsonObject request=new JsonObject(); request.add("ids",ids); request.add("names",names);
+        return request;
+    }
+    private static java.util.Set<String> cosmeticIds(JsonElement value) {
+        Set<String> ids=new HashSet<String>();
+        if (value!=null && value.isJsonArray() && value.getAsJsonArray().size()<=16)
+            for (JsonElement item:value.getAsJsonArray()) if (item.isJsonPrimitive())
+                for (String allowed:CosmeticsStore.ITEMS) if (allowed.equals(item.getAsString())) ids.add(allowed);
+        return ids;
+    }
+    private static synchronized void applyReply(Snapshot s,JsonObject reply) {
+        Snapshot latest=current;
+        if (latest==null || latest.generation!=s.generation
+                || !latest.ids.equals(s.ids) || !latest.names.equals(s.names)) return;
+        long gen=s.generation;
+            JsonArray found=reply.getAsJsonArray("ids");
+            Set<UUID> visible=new HashSet<UUID>();
+            if (found==null || found.size()>256) throw new IllegalStateException("Invalid response");
+            for (JsonElement element:found) {
+                UUID id=uuid(element.getAsString());
+                if (id!=null && s.ids.contains(id)) visible.add(id);
+            }
+            java.util.Map<UUID,Set<String>> itemsById=new java.util.HashMap<UUID,Set<String>>();
+            java.util.Map<String,Set<String>> itemsByName=new java.util.HashMap<String,Set<String>>();
+            Set<UUID> capes=new HashSet<UUID>();
+            Set<String> peerNames=new HashSet<String>();
+            Set<String> capeNames=new HashSet<String>();
+            JsonArray foundNames=reply.has("names") && reply.get("names").isJsonArray()?reply.getAsJsonArray("names"):null;
+            if (foundNames!=null && foundNames.size()<=256) for (JsonElement element:foundNames) {
+                if (element.isJsonPrimitive()) {
+                    String name=cleanName(element.getAsString());
+                    if (name!=null && s.names.contains(name)) peerNames.add(name);
+                }
+            }
+            JsonObject allCosmetics=reply.has("cosmetics") && reply.get("cosmetics").isJsonObject()
+                ? reply.getAsJsonObject("cosmetics") : null;
+            if (allCosmetics!=null) for (UUID id:visible) {
+                Set<String> values=cosmeticIds(allCosmetics.get(compact(id)));
+                itemsById.put(id,values);
+                if (values.contains(CosmeticsStore.WINTER_CAPE)) capes.add(id);
+            }
+            JsonObject cosmeticsByName=reply.has("cosmeticsByName") && reply.get("cosmeticsByName").isJsonObject()
+                ? reply.getAsJsonObject("cosmeticsByName") : null;
+            if (cosmeticsByName!=null) for (String name:peerNames) {
+                Set<String> values=cosmeticIds(cosmeticsByName.get(name));
+                itemsByName.put(name,values);
+                if (values.contains(CosmeticsStore.WINTER_CAPE)) capeNames.add(name);
+            }
+            result=new Result(gen,System.currentTimeMillis()+35000,Collections.unmodifiableSet(visible),Collections.unmodifiableSet(capes),
+                Collections.unmodifiableSet(peerNames),Collections.unmodifiableSet(capeNames),itemsById,itemsByName);
+            int matches=Math.max(visible.size(),peerNames.size()), capeCount=Math.max(capes.size(),capeNames.size());
+            if (reportedGeneration!=gen || reportedMatches!=matches || reportedCapes!=capeCount) {
+                reportedGeneration=gen; reportedMatches=matches; reportedCapes=capeCount;
+                LOG.info("[Vyron] Presence connected; matching Vyron players="+matches+", capes="+capeCount);
+            }
+    }
+    // Called on the serial network executor, never on the render thread.
+    private static void restartWatch() {
+        final Snapshot s=current;
+        final String token=lease;
+        if (s==null || token==null || workerGeneration!=s.generation) return;
+        if (watched!=null && watched.generation==s.generation && token.equals(watchedLease)
+                && watched.ids.equals(s.ids) && watched.names.equals(s.names)) return;
+        watched=s; watchedLease=token;
+        final long epoch=++watchEpoch;
+        watchers.execute(new Runnable() { public void run() { watchLoop(s,token,epoch); } });
+    }
+    private static void watchLoop(Snapshot s,String token,long epoch) {
+        String known=null;
+        while (epoch==watchEpoch) {
+            try {
+                JsonObject request=roster(s);
+                if (known!=null) request.addProperty("known",known);
+                JsonObject reply=post("/v1/watch",request,token,26000);
+                if (epoch!=watchEpoch) return;
+                known=field(reply,"stamp","[a-f0-9-]{1,24}");
+                pushActive=true;
+                applyReply(s,reply);
+            } catch (Exception failure) {
+                if (epoch!=watchEpoch) return;
+                pushActive=false;
+                if (failure instanceof HttpFailure && ((HttpFailure)failure).status==401) {
+                    executor.execute(new Runnable() { public void run() {
+                        if (epoch==watchEpoch && token.equals(lease)) {
+                            ++watchEpoch; watched=null; watchedLease=null; lease=null;
+                            lastPoll=0; retryAt=0; sync();
+                        }
+                    }});
+                    return;
+                }
+                try { Thread.sleep(failure instanceof HttpFailure && ((HttpFailure)failure).status==409 ? 100 : 2000); }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); return; }
+            }
+        }
+    }
     private static void sync() {
         Snapshot s=current;
         long gen=s==null?0:s.generation, now=System.currentTimeMillis();
         if (workerGeneration!=gen) {
+            ++watchEpoch; watched=null; watchedLease=null; pushActive=false;
             if (lease!=null) try { post("/v1/leave",new JsonObject(),lease); } catch (Exception ignored) {}
             lease=null; workerRoom=s==null?null:PresenceRooms.resolveHash(s.room);
             workerGeneration=gen; lastPoll=0; retryAt=0; failures=0;
             reportedMatches=-1; reportedCapes=-1; reportedGeneration=gen;
         }
+        if (pushActive && lease!=null) return;
         if (s==null || now<retryAt || lastPoll!=0 && now-lastPoll<9000) return;
         String stage="challenge";
         try {
@@ -248,7 +370,7 @@ final class PresenceRelay {
             }
             announce.addProperty("name",s.profile.getName());
             JsonArray cosmetics=new JsonArray();
-            if (s.cape) cosmetics.add(new JsonPrimitive(CosmeticsStore.WINTER_CAPE));
+            for (String item:s.items) cosmetics.add(new JsonPrimitive(item));
             announce.add("cosmetics",cosmetics);
                 stage="registration";
                 JsonObject reply=post("/v1/announce",announce,null);
@@ -256,54 +378,12 @@ final class PresenceRelay {
                     throw new IllegalStateException("Profile mismatch");
                 lease=field(reply,"token","[a-f0-9]{64}");
             }
-            JsonArray ids=new JsonArray();
-            for (UUID id:s.ids) ids.add(new JsonPrimitive(compact(id)));
-            JsonArray names=new JsonArray();
-            for (String name:s.names) names.add(new JsonPrimitive(name));
-            JsonObject request=new JsonObject(); request.add("ids",ids); request.add("names",names);
+            JsonObject request=roster(s);
             stage="player lookup";
             JsonObject reply=post("/v1/peers",request,lease);
-            JsonArray found=reply.getAsJsonArray("ids");
-            Set<UUID> visible=new HashSet<UUID>();
-            if (found==null || found.size()>256) throw new IllegalStateException("Invalid response");
-            for (JsonElement element:found) {
-                UUID id=uuid(element.getAsString());
-                if (id!=null && s.ids.contains(id)) visible.add(id);
-            }
-            Set<UUID> capes=new HashSet<UUID>();
-            Set<String> peerNames=new HashSet<String>();
-            Set<String> capeNames=new HashSet<String>();
-            JsonArray foundNames=reply.has("names") && reply.get("names").isJsonArray()?reply.getAsJsonArray("names"):null;
-            if (foundNames!=null && foundNames.size()<=256) for (JsonElement element:foundNames) {
-                if (element.isJsonPrimitive()) {
-                    String name=cleanName(element.getAsString());
-                    if (name!=null && s.names.contains(name)) peerNames.add(name);
-                }
-            }
-            JsonObject allCosmetics=reply.has("cosmetics") && reply.get("cosmetics").isJsonObject()
-                ? reply.getAsJsonObject("cosmetics") : null;
-            if (allCosmetics!=null) for (UUID id:visible) {
-                JsonElement items=allCosmetics.get(compact(id));
-                if (items!=null && items.isJsonArray() && items.getAsJsonArray().size()<=16)
-                    for (JsonElement item:items.getAsJsonArray())
-                        if (item.isJsonPrimitive() && CosmeticsStore.WINTER_CAPE.equals(item.getAsString())) capes.add(id);
-            }
-            JsonObject cosmeticsByName=reply.has("cosmeticsByName") && reply.get("cosmeticsByName").isJsonObject()
-                ? reply.getAsJsonObject("cosmeticsByName") : null;
-            if (cosmeticsByName!=null) for (String name:peerNames) {
-                JsonElement items=cosmeticsByName.get(name);
-                if (items!=null && items.isJsonArray() && items.getAsJsonArray().size()<=16)
-                    for (JsonElement item:items.getAsJsonArray())
-                        if (item.isJsonPrimitive() && CosmeticsStore.WINTER_CAPE.equals(item.getAsString())) capeNames.add(name);
-            }
-            result=new Result(gen,System.currentTimeMillis()+35000,Collections.unmodifiableSet(visible),Collections.unmodifiableSet(capes),
-                Collections.unmodifiableSet(peerNames),Collections.unmodifiableSet(capeNames));
+            applyReply(s,reply);
             lastPoll=System.currentTimeMillis(); failures=0; retryAt=0;
-            int matches=Math.max(visible.size(),peerNames.size()), capeCount=Math.max(capes.size(),capeNames.size());
-            if (reportedGeneration!=gen || reportedMatches!=matches || reportedCapes!=capeCount) {
-                reportedGeneration=gen; reportedMatches=matches; reportedCapes=capeCount;
-                LOG.info("[Vyron] Presence connected; matching Vyron players="+matches+", capes="+capeCount);
-            }
+            restartWatch();
         } catch (Exception failure) {
             if (failure instanceof HttpFailure && ((HttpFailure)failure).status==401) lease=null;
             failures=Math.min(4,failures+1);
