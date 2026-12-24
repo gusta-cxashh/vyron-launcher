@@ -63,10 +63,10 @@ async function readBody(request) {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
 }
 
-// In-memory leases deliberately disappear when the object is restarted.
-// Clients reauthenticate automatically on the next poll.
+// Leases are restored from durable storage after an object restart.
 export class PresenceHub {
   constructor(ctx, env, options = {}) {
+    this.storage = ctx?.storage;
     this.now = options.now || Date.now;
     this.trustedKeys = options.trustedKeys || MOJANG_PLAYER_KEYS;
     this.importedKeys = null;
@@ -76,6 +76,35 @@ export class PresenceHub {
     this.byName = new Map();
     this.rates = new Map();
     this.nextPrune = 0;
+    // Durable Objects may be evicted between polls. Restore leases and challenges
+    // before accepting requests so an active player keeps the same token.
+    this.ready = this.storage ? ctx.blockConcurrencyWhile(async () => {
+      const stored = await this.storage.list({ prefix: "presence:" });
+      const now = this.now();
+      for (const [key, value] of stored) {
+        if (value.expires <= now) { await this.storage.delete(key); continue; }
+        const id = key.slice(key.indexOf(":", 9) + 1);
+        if (key.startsWith("presence:challenge:")) this.challenges.set(id, value);
+        if (key.startsWith("presence:session:")) {
+          this.sessions.set(id, value); this.byId.set(value.id, id);
+          if (value.name) {
+            let tokens = this.byName.get(value.name);
+            if (!tokens) this.byName.set(value.name, tokens = new Set());
+            tokens.add(id);
+          }
+        }
+      }
+    }) : Promise.resolve();
+  }
+  async persist() {
+    if (!this.storage) return;
+    const current = new Map();
+    for (const [id, value] of this.challenges) current.set("presence:challenge:" + id, JSON.stringify(value));
+    for (const [id, value] of this.sessions) current.set("presence:session:" + id, JSON.stringify(value));
+    const old = this.saved || new Map();
+    for (const key of old.keys()) if (!current.has(key)) await this.storage.delete(key);
+    for (const [key, value] of current) if (old.get(key) !== value) await this.storage.put(key, JSON.parse(value));
+    this.saved = current;
   }
   prune(now) {
     if (now < this.nextPrune) return;
@@ -116,6 +145,23 @@ export class PresenceHub {
     } catch { return false; }
   }
   async fetch(request) {
+    // Serialize mutations and persistence across asynchronous request handlers.
+    const operation = (this.tail || Promise.resolve()).then(() => this.process(request));
+    this.tail = operation.catch(() => {});
+    return operation;
+  }
+  async process(request) {
+    await this.ready;
+    // Initialize the change tracker from restored data before processing a request.
+    if (this.storage && !this.saved) {
+      this.saved = new Map();
+      for (const [id, value] of this.challenges) this.saved.set("presence:challenge:" + id, JSON.stringify(value));
+      for (const [id, value] of this.sessions) this.saved.set("presence:session:" + id, JSON.stringify(value));
+    }
+    try { return await this.handle(request); }
+    finally { await this.persist(); }
+  }
+  async handle(request) {
     const path = new URL(request.url).pathname;
     if (request.method !== "POST" || !ROUTES.has(path)) return json({ error: "not_found" }, 404);
     const now = this.now();
@@ -221,4 +267,3 @@ export default {
     return hub.fetch(request);
   }
 };
-

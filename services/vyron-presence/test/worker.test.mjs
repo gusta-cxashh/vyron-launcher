@@ -90,3 +90,35 @@ test("rejects forged identities, expired certificates, incorrect proofs and malf
   assert.equal((await post("/v1/challenge", { data: "x".repeat(20000) })).status, 400);
 });
 
+test("challenges and active cape sessions survive durable object eviction", async () => {
+  const values = new Map();
+  const storage = {
+    async list({ prefix }) { return new Map([...values].filter(([k]) => k.startsWith(prefix)).map(([k,v]) => [k, structuredClone(v)])); },
+    async put(k,v) { values.set(k, structuredClone(v)); },
+    async delete(k) { return values.delete(k); }
+  };
+  let now = 1_700_000_000_000;
+  const restart = () => new PresenceHub({ storage, blockConcurrencyWhile: fn => fn() }, null, { trustedKeys: [trusted], now: () => now });
+  let hub = restart();
+  const post = (path, body, token) => hub.fetch(new Request("https://presence.test" + path, {
+    method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: JSON.stringify(body)
+  }));
+  const nonce = async id => (await (await post("/v1/challenge", { id, room })).json()).challenge;
+  const first = await nonce(alice);
+  hub = restart();
+  const a = await post("/v1/announce", { ...certificate(first, alice, room, now + 60000), name: "Alice" });
+  assert.equal(a.status, 200);
+  const token = (await a.json()).token;
+  const second = await nonce(bob);
+  assert.equal((await post("/v1/announce", { challenge: second, id: bob, guest: true, name: "Bob", cosmetics: ["vyron_winter_cape"] })).status, 200);
+  hub = restart();
+  const result = await post("/v1/peers", { ids: [], names: ["Bob"] }, token);
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).cosmeticsByName, { bob: ["vyron_winter_cape"] });
+  now += 6000;
+  hub = restart();
+  assert.equal((await post("/v1/peers", { ids: [bob] }, token)).status, 200);
+  assert.equal((await post("/v1/leave", {}, token)).status, 200);
+  hub = restart();
+  assert.equal((await post("/v1/peers", { ids: [] }, token)).status, 401);
+});
