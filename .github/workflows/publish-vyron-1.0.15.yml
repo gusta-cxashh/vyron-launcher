@@ -1,0 +1,37 @@
+name: Publish Vyron 1.0.15
+on:
+  push:
+    branches: [codex/vyron-release-1.0.15]
+    paths: ['release-assets/v1.0.15/**', '.github/workflows/publish-vyron-1.0.15.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/latest" > /tmp/latest.json
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.15")
+          expected = {
+              "manifest.json": "1a73ed32e705e6118744c0e26674a4c8db07264717768ce5ec122d9e7725f63c",
+              "vyron-client.jar": "e8c64029b4c4e2bf948d8d757829d0aec3cfd01a54c1b7ce5ead41b7b2acae3e",
+              "Vyron-Setup.exe": "c033edff015aba181862aac8e4e5ff8dc98bc50cd4a64028460cae45ab7c8236",
+              "VyronLauncher.exe": "5b1f3ece9dac63cc04255bab34a9d19c63f55c9fc7031a93815c257db3cd5048"
+          }
+          assert json.load(open("/tmp/latest.json"))["tag_name"] == "v1.0.14"
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.15"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.15 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.15" --notes "Corrige o VerifyError na inicializacao causado pelo hook das nametags. Testado com o bytecode do Minecraft 1.8.9 e do OptiFine." release-assets/v1.0.15/Vyron-Setup.exe release-assets/v1.0.15/VyronLauncher.exe release-assets/v1.0.15/vyron-client.jar release-assets/v1.0.15/manifest.json
