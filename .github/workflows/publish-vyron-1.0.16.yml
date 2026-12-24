@@ -1,0 +1,37 @@
+name: Publish Vyron 1.0.16
+on:
+  push:
+    branches: [codex/vyron-release-1.0.16]
+    paths: ['release-assets/v1.0.16/**', '.github/workflows/publish-vyron-1.0.16.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/latest" > /tmp/latest.json
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.16")
+          expected = {
+              "manifest.json": "5a736512e040aceb4d49cb432bdea99ad9c0ebdf3f11f788e680ac73412ff36c",
+              "vyron-client.jar": "abe03c3641aed871a09de6b5423802d0bb354c44654b8b2384c52fe76d11fccc",
+              "Vyron-Setup.exe": "3a866925dd8b9e73a733ed4112d67515feb1b1dcb5b6bde32a966197000e52a8",
+              "VyronLauncher.exe": "0a465590c9a7b5634e019cd246095306fe8766cff77f6afe249bf1a9dc5cfc24"
+          }
+          assert json.load(open("/tmp/latest.json"))["tag_name"] == "v1.0.15"
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.16"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.16 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.16" --notes "Corrige a detecção de usuários Vyron entre aliases do mesmo servidor e ajusta o símbolo branco para corresponder à logo oficial." release-assets/v1.0.16/Vyron-Setup.exe release-assets/v1.0.16/VyronLauncher.exe release-assets/v1.0.16/vyron-client.jar release-assets/v1.0.16/manifest.json
