@@ -1,5 +1,6 @@
 name: Deploy Vyron Presence
 on:
+  workflow_dispatch:
   push:
     branches: [codex/vyron-release-1.0.17]
     paths:
