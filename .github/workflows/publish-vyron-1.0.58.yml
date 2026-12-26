@@ -1,0 +1,39 @@
+name: Publish Vyron 1.0.58
+on:
+  push:
+    branches: [codex/vyron-release-1.0.58]
+    paths:
+      - 'release-assets/v1.0.58/**'
+      - '.github/workflows/publish-vyron-1.0.58.yml'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/latest" > /tmp/latest.json
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.58")
+          expected = {
+            "manifest.json": "f902045f6be9b17ebec2d6c0f0f3783a6a18af4536bb6b0e03679b8024f8d610",
+            "vyron-client.jar": "154fb512e969c34e5383b8d788d2407628c6fceea3bd9c7241c08b5a50594359",
+            "Vyron-Setup.exe": "948730bcc0da0abd285ba25b7b317a273b3b6404e0a1fed44699ae43958d5780",
+            "VyronLauncher.exe": "4b55dca074dd4710e82409708cfba3193f1443d61c6d870b150a8c52e648ad8d"
+          }
+          assert json.load(open("/tmp/latest.json"))["tag_name"] == "v1.0.51"
+          for name, digest in expected.items():
+            assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.58"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.58 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.58" --notes "Corrige o movimento de todas as capas ao agachar e voar." release-assets/v1.0.58/Vyron-Setup.exe release-assets/v1.0.58/VyronLauncher.exe release-assets/v1.0.58/vyron-client.jar release-assets/v1.0.58/manifest.json
