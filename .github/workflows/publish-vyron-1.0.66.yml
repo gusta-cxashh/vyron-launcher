@@ -1,0 +1,46 @@
+name: Publish Vyron 1.0.66
+on:
+  push:
+    branches: [codex/vyron-release-1.0.17]
+    paths:
+      - 'release-assets/v1.0.66/**'
+      - '.github/workflows/publish-vyron-1.0.66.yml'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish rollback
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/latest" > /tmp/latest.json
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.66")
+          expected = {
+              "manifest.json": "88a7d78fa240f4481a4080808d86fae80965fc7abe66d91f12e7e4ea3c786f0a",
+              "vyron-client.jar": "5e334f5ea71b1871323d78a9f1bc00ed17d4e0f9b5b1a8e2bc6efc04d4703f47",
+              "Vyron-Setup.exe": "259c0e18a3a4012290c96954145904c2b31267ca2e1ba09cbf81b1abc3fe7b96",
+              "VyronLauncher.exe": "4083a138e162335cb6af263759cf46bef0c94edf54ca9d1644f4308addeca7e2"
+          }
+          assert json.load(open("/tmp/latest.json"))["tag_name"] == "v1.0.65"
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.66"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.66 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.66" --notes "Restaura o JAR da versão 1.0.64. Launcher numerado 1.0.66 com atualização automática e verificações de integridade." release-assets/v1.0.66/Vyron-Setup.exe release-assets/v1.0.66/VyronLauncher.exe release-assets/v1.0.66/vyron-client.jar release-assets/v1.0.66/manifest.json
+          mkdir -p /tmp/verified-66
+          gh release download v1.0.66 --dir /tmp/verified-66
+          for file in manifest.json vyron-client.jar Vyron-Setup.exe VyronLauncher.exe; do
+            cmp "release-assets/v1.0.66/$file" "/tmp/verified-66/$file"
+          done
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "v1.0.66"
+          gh release delete v1.0.65 --yes --cleanup-tag
