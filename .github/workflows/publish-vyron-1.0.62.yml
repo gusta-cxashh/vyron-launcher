@@ -1,0 +1,39 @@
+name: Publish Vyron 1.0.62
+on:
+  push:
+    branches: [codex/vyron-release-1.0.17]
+    paths:
+      - 'release-assets/v1.0.62/**'
+      - '.github/workflows/publish-vyron-1.0.62.yml'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish signed release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/latest" > /tmp/latest.json
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.62")
+          expected = {
+              "manifest.json": "eced173ceacf51e7ac98c57959d4094afac261aa13886631a7ea3d2ee0a501d3",
+              "vyron-client.jar": "dc6d414f785521bffea7bc2e2108cebb01e847b7ea2fd5e4d34f4264320067ba",
+              "Vyron-Setup.exe": "4059fbe1d146d60f8e0587d0c9c9449519a6a4730cb72df918d018b5f84c4889",
+              "VyronLauncher.exe": "25a7df7612d9a98a51a08aaf716e3398a7a265016526ea7d0c579e58c7cf8054"
+          }
+          assert json.load(open("/tmp/latest.json"))["tag_name"] == "v1.0.61"
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.62"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.62 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.62" --notes "Clareia o fundo das capas Eclipse, Estrela e Kitsune para cinza escuro, preservando os quadros e as animações." release-assets/v1.0.62/Vyron-Setup.exe release-assets/v1.0.62/VyronLauncher.exe release-assets/v1.0.62/vyron-client.jar release-assets/v1.0.62/manifest.json
