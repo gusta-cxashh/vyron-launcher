@@ -1,0 +1,39 @@
+name: Publish Vyron 1.0.61
+on:
+  push:
+    branches: [codex/vyron-release-1.0.17]
+    paths:
+      - 'release-assets/v1.0.61/**'
+      - '.github/workflows/publish-vyron-1.0.61.yml'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish signed release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/latest" > /tmp/latest.json
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.61")
+          expected = {
+              "manifest.json": "18e25a9fac11413591c89ce0a7d97f06f6ec2e941903cbec415614a2e4eb1dff",
+              "vyron-client.jar": "54dc1d20e397bc155ffa5cc9963ff122d640a4b8635e2fe79fbf931ee2458ee2",
+              "Vyron-Setup.exe": "081038544c531b431af4a397029ff16943784fc57fa247cdf76dc322194f47e8",
+              "VyronLauncher.exe": "59e6d4c673161c40a89a4a3a582c38e005c6ec1d23e4a81649f738d96a6aca4a"
+          }
+          assert json.load(open("/tmp/latest.json"))["tag_name"] == "v1.0.60"
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.61"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.61 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.61" --notes "Corrige presets e sliders de vídeo. Reduz processamento repetido de nomes e quadros de capas. O teste local não comprovou ganho de FPS." release-assets/v1.0.61/Vyron-Setup.exe release-assets/v1.0.61/VyronLauncher.exe release-assets/v1.0.61/vyron-client.jar release-assets/v1.0.61/manifest.json
