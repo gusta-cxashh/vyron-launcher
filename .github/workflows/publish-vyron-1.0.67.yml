@@ -1,0 +1,46 @@
+name: Publish Vyron 1.0.67
+on:
+  push:
+    branches: [codex/vyron-release-1.0.67]
+    paths:
+      - 'release-assets/v1.0.67/**'
+      - '.github/workflows/publish-vyron-1.0.67.yml'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "v1.0.66"
+          gh release download v1.0.66 --pattern Vyron-Setup.exe --pattern VyronLauncher.exe --dir release-assets/v1.0.67
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.67")
+          expected = {
+              "manifest.json": "42776499fd47bb80b054e68c39e333ecfb36fcd90228345333677ab640c9e23e",
+              "vyron-client.jar": "3a64b56b8b781886155718ab58d5cab0642a6a9b1c71ec843bcd24350d809ff5",
+              "Vyron-Setup.exe": "259c0e18a3a4012290c96954145904c2b31267ca2e1ba09cbf81b1abc3fe7b96",
+              "VyronLauncher.exe": "4083a138e162335cb6af263759cf46bef0c94edf54ca9d1644f4308addeca7e2"
+          }
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.67"
+          assert release["minLauncherVersion"] == "1.0.66"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.67 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.67" --notes "Smart Replay com captura multiplayer, identificacao de Mush, Hypixel e Kaizen e correlacao de eventos recebidos. Detectores automaticos ainda precisam de validacao em partidas reais. Ative em Shift direito > Mods > Smart Replay." release-assets/v1.0.67/Vyron-Setup.exe release-assets/v1.0.67/VyronLauncher.exe release-assets/v1.0.67/vyron-client.jar release-assets/v1.0.67/manifest.json
+          mkdir -p /tmp/verified-67
+          gh release download v1.0.67 --dir /tmp/verified-67
+          for file in manifest.json vyron-client.jar Vyron-Setup.exe VyronLauncher.exe; do
+            cmp "release-assets/v1.0.67/$file" "/tmp/verified-67/$file"
+          done
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "v1.0.67"
