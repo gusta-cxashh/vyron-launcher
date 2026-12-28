@@ -1,0 +1,45 @@
+name: Publish Vyron 1.0.69
+on:
+  push:
+    branches: [codex/vyron-release-1.0.69]
+    paths:
+      - 'release-assets/v1.0.69/**'
+      - '.github/workflows/publish-vyron-1.0.69.yml'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: gusta-cxashh/vyron-launcher
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "v1.0.68"
+          gh release download v1.0.68 --pattern Vyron-Setup.exe --pattern VyronLauncher.exe --dir release-assets/v1.0.69
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p = pathlib.Path("release-assets/v1.0.69")
+          expected = {
+              "manifest.json": "d5d71fd3adcbc8fa1d8925bb5a066e7d08379f9ba1643b0b44f133f9f7d73562",
+              "vyron-client.jar": "0923fb80c3b5489d62d952e8ac8efbdde712d80b5ee99efbaf081b21810c2525",
+              "Vyron-Setup.exe": "259c0e18a3a4012290c96954145904c2b31267ca2e1ba09cbf81b1abc3fe7b96",
+              "VyronLauncher.exe": "4083a138e162335cb6af263759cf46bef0c94edf54ca9d1644f4308addeca7e2",
+          }
+          for name, digest in expected.items():
+              assert hashlib.sha256((p / name).read_bytes()).hexdigest() == digest, name
+          release = json.loads(base64.b64decode(json.loads((p / "manifest.json").read_text())["payload"]))
+          assert release["version"] == "1.0.69"
+          assert release["minLauncherVersion"] == "1.0.66"
+          assert release["clientSha256"] == expected["vyron-client.jar"]
+          assert release["launcherSha256"] == expected["VyronLauncher.exe"]
+          PY
+          gh release create v1.0.69 --target "$GITHUB_SHA" --latest --title "Vyron Client 1.0.69" --notes "Correcoes na captura de chunks, aparencia dos jogadores, capas, asas, iluminacao e vegetacao do Smart Replay. Grave novos replays para usar o formato atualizado. Validacao em servidores reais e hardware antigo pendente." release-assets/v1.0.69/Vyron-Setup.exe release-assets/v1.0.69/VyronLauncher.exe release-assets/v1.0.69/vyron-client.jar release-assets/v1.0.69/manifest.json
+          mkdir -p /tmp/verified-69
+          gh release download v1.0.69 --dir /tmp/verified-69
+          for file in manifest.json vyron-client.jar Vyron-Setup.exe VyronLauncher.exe; do
+            cmp "release-assets/v1.0.69/$file" "/tmp/verified-69/$file"
+          done
